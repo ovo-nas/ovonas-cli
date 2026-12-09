@@ -42,6 +42,14 @@ pub enum CliError {
 
     #[error("输入失败：{0}")]
     Prompt(String),
+
+    /// 需要先登录（或会话已过期）的本地前置检查。
+    #[error("未认证：{0}")]
+    Unauthenticated(String),
+
+    /// `doctor` 自检发现失败项；报告已经打印，这里只负责退出码。
+    #[error("自检未通过：{0}")]
+    SelfCheck(String),
 }
 
 impl CliError {
@@ -53,16 +61,23 @@ impl CliError {
             Self::Http {
                 status, problem, ..
             } => exit_code_for_http(*status, problem.as_ref()),
-            Self::Protocol(_) => EXIT_ERROR,
+            Self::Protocol(_) | Self::SelfCheck(_) => EXIT_ERROR,
             Self::Config(_) => EXIT_USAGE,
             Self::Prompt(_) => EXIT_ERROR,
+            Self::Unauthenticated(_) => EXIT_UNAUTHENTICATED,
         }
+    }
+
+    /// 服务端是否只是“没有这个 API”（通常意味着 Core 版本较旧或接口尚未实现）。
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Http { status: 404, .. })
     }
 
     /// 面向终端的一行描述。
     #[must_use]
     pub fn render(&self) -> String {
-        match self {
+        let mut text = match self {
             Self::Http {
                 problem: Some(problem),
                 ..
@@ -81,7 +96,14 @@ impl CliError {
                 format!("HTTP {status}：{}", truncate_body(body))
             }
             other => other.to_string(),
+        };
+        if self.is_not_found() {
+            text.push_str(
+                "\n提示：该接口可能尚未在当前 Core 版本实现（计划中的 API）；\
+                 请确认服务端版本，CLI 不会伪造结果。",
+            );
         }
+        text
     }
 }
 
@@ -178,6 +200,39 @@ mod tests {
         assert!(rendered.contains("主系统磁盘"));
         assert!(rendered.contains("abc123"));
         assert_eq!(error.exit_code(), EXIT_FORBIDDEN);
+    }
+
+    #[test]
+    fn not_found_rendering_explains_unimplemented_api() {
+        let error = CliError::Http {
+            status: 404,
+            problem: Some(Problem::new(codes::NOT_FOUND, "未知 API 路径")),
+            body: String::new(),
+        };
+        assert!(error.is_not_found());
+        let rendered = error.render();
+        assert!(rendered.contains("尚未在当前 Core 版本实现"), "{rendered}");
+        assert_eq!(error.exit_code(), EXIT_NOT_FOUND);
+
+        let error = CliError::Http {
+            status: 500,
+            problem: None,
+            body: "boom".to_owned(),
+        };
+        assert!(!error.is_not_found());
+        assert!(!error.render().contains("尚未在当前 Core 版本实现"));
+    }
+
+    #[test]
+    fn unauthenticated_and_self_check_have_stable_codes() {
+        assert_eq!(
+            CliError::Unauthenticated("请先登录".to_owned()).exit_code(),
+            EXIT_UNAUTHENTICATED
+        );
+        assert_eq!(
+            CliError::SelfCheck("1 项失败".to_owned()).exit_code(),
+            EXIT_ERROR
+        );
     }
 
     #[test]

@@ -7,6 +7,22 @@ use serde::Serialize;
 
 use crate::error::CliError;
 
+/// 人类可读的字节数（1024 进制，保留一位小数）。
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
 /// 输出器。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Printer {
@@ -63,6 +79,15 @@ mod tests {
     fn json_mode_flag_is_preserved() {
         assert!(Printer::new(true).is_json());
         assert!(!Printer::new(false).is_json());
+    }
+
+    #[test]
+    fn formats_bytes_with_binary_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(1024 * 1024 * 3 / 2), "1.5 MiB");
+        assert_eq!(format_bytes(1024_u64.pow(4)), "1.0 TiB");
     }
 
     #[test]

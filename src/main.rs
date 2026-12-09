@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use client::{Client, ClientOptions};
+use commands::apps::AppsCommand;
+use commands::files::FilesCommand;
+use commands::storage::StorageCommand;
 use error::CliError;
 use output::Printer;
 
@@ -69,6 +72,9 @@ enum Command {
         op: String,
         /// 目标稳定标识，例如 /dev/disk/by-id/ata-...。
         target: String,
+        /// 操作计划（JSON 对象）；用于计算 operation_digest，默认 `{}`。
+        #[arg(long, value_name = "JSON")]
+        plan: Option<String>,
         /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
@@ -76,9 +82,38 @@ enum Command {
     /// 登录并建立会话（默认不保存 Cookie）。
     Login {
         /// 用户名；省略则交互输入。
-        #[arg(long, value_name = "NAME")]
-        username: Option<String>,
+        #[arg(long, visible_alias = "username", value_name = "NAME")]
+        user: Option<String>,
     },
+    /// 存储设备与存储池（只读）。
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommand,
+    },
+    /// 池内文件浏览与传输。
+    Files {
+        #[command(subcommand)]
+        command: FilesCommand,
+    },
+    /// 应用列表、搜索、安装、卸载与更新。
+    Apps {
+        #[command(subcommand)]
+        command: AppsCommand,
+    },
+    /// 查看 Core 管理的系统服务。
+    Services,
+    /// 查看 ovoNAS 用户。
+    Users,
+    /// 查看审计事件。
+    Audit {
+        /// 返回条数（1..=500）。
+        #[arg(long, default_value_t = 100, value_name = "N")]
+        limit: u32,
+    },
+    /// 依赖检查结果（只展示，不自动安装）。
+    Deps,
+    /// 本地自检：Core 可达性、版本、Helper、配置路径。
+    Doctor,
 }
 
 fn main() {
@@ -104,10 +139,21 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::Status => commands::status::run(&mut client),
         Command::System => commands::system::run(&mut client),
         Command::Tasks { id } => commands::tasks::run(&mut client, id),
-        Command::Reauth { op, target, user } => {
-            commands::reauth::run(&mut client, &op, &target, user)
-        }
-        Command::Login { username } => commands::login::run(&mut client, username),
+        Command::Reauth {
+            op,
+            target,
+            plan,
+            user,
+        } => commands::reauth::run(&mut client, &op, &target, plan.as_deref(), user),
+        Command::Login { user } => commands::login::run(&mut client, user),
+        Command::Storage { command } => commands::storage::run(&mut client, command),
+        Command::Files { command } => commands::files::run(&mut client, command),
+        Command::Apps { command } => commands::apps::run(&mut client, command),
+        Command::Services => commands::services::run(&mut client),
+        Command::Users => commands::users::run(&mut client),
+        Command::Audit { limit } => commands::audit::run(&mut client, limit),
+        Command::Deps => commands::deps::run(&mut client),
+        Command::Doctor => commands::doctor::run(&mut client),
     }
 }
 
@@ -166,19 +212,106 @@ mod tests {
         ])
         .expect("parse");
         match cli.command {
-            Command::Reauth { op, target, user } => {
+            Command::Reauth {
+                op,
+                target,
+                plan,
+                user,
+            } => {
                 assert_eq!(op, "storage.pool.create");
                 assert_eq!(target, "/dev/disk/by-id/ata-demo");
+                assert!(plan.is_none());
                 assert_eq!(user.as_deref(), Some("alice"));
             }
             other => panic!("unexpected: {other:?}"),
         }
 
-        let cli = parse(&["ovocli", "login", "--username", "alice"]).expect("parse");
+        let cli = parse(&["ovocli", "login", "--user", "alice"]).expect("parse");
         match cli.command {
-            Command::Login { username } => assert_eq!(username.as_deref(), Some("alice")),
+            Command::Login { user } => assert_eq!(user.as_deref(), Some("alice")),
             other => panic!("unexpected: {other:?}"),
         }
+
+        // 兼容旧拼写。
+        let cli = parse(&["ovocli", "login", "--username", "alice"]).expect("parse");
+        match cli.command {
+            Command::Login { user } => assert_eq!(user.as_deref(), Some("alice")),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn storage_and_files_subcommands_are_parsed() {
+        let cli = parse(&["ovocli", "storage", "devices"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Devices
+            }
+        ));
+
+        let cli = parse(&["ovocli", "storage", "pool", "p1"]).expect("parse");
+        match cli.command {
+            Command::Storage {
+                command: StorageCommand::Pool { id },
+            } => assert_eq!(id, "p1"),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let cli = parse(&[
+            "ovocli",
+            "files",
+            "download",
+            "p1",
+            "/dir/a.txt",
+            "-o",
+            "/tmp/a.txt",
+        ])
+        .expect("parse");
+        match cli.command {
+            Command::Files {
+                command: FilesCommand::Download { pool, path, output },
+            } => {
+                assert_eq!(pool, "p1");
+                assert_eq!(path, "/dir/a.txt");
+                assert_eq!(output, PathBuf::from("/tmp/a.txt"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let cli = parse(&["ovocli", "files", "upload", "p1", "/a", "-f", "/tmp/a"]).expect("parse");
+        match cli.command {
+            Command::Files {
+                command: FilesCommand::Upload { file, .. },
+            } => assert_eq!(file, PathBuf::from("/tmp/a")),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn apps_and_admin_subcommands_are_parsed() {
+        let cli =
+            parse(&["ovocli", "apps", "install", "jellyfin", "--user", "alice"]).expect("parse");
+        match cli.command {
+            Command::Apps {
+                command: AppsCommand::Install { id, user },
+            } => {
+                assert_eq!(id, "jellyfin");
+                assert_eq!(user.as_deref(), Some("alice"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let cli = parse(&["ovocli", "audit", "--limit", "10"]).expect("parse");
+        match cli.command {
+            Command::Audit { limit } => assert_eq!(limit, 10),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let cli = parse(&["ovocli", "doctor"]).expect("parse");
+        assert!(matches!(cli.command, Command::Doctor));
+        let cli = parse(&["ovocli", "deps"]).expect("parse");
+        assert!(matches!(cli.command, Command::Deps));
     }
 
     #[test]
@@ -196,5 +329,12 @@ mod tests {
     #[test]
     fn reauth_requires_op_and_target() {
         assert!(parse(&["ovocli", "reauth", "storage.pool.create"]).is_err());
+    }
+
+    #[test]
+    fn nested_subcommand_requires_an_action() {
+        assert!(parse(&["ovocli", "storage"]).is_err());
+        assert!(parse(&["ovocli", "files"]).is_err());
+        assert!(parse(&["ovocli", "apps"]).is_err());
     }
 }
