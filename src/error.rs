@@ -50,6 +50,19 @@ pub enum CliError {
     /// `doctor` 自检发现失败项；报告已经打印，这里只负责退出码。
     #[error("自检未通过：{0}")]
     SelfCheck(String),
+
+    /// 计划存在阻塞项 / 目标状态冲突（退出码 7）。
+    #[error("操作被拒绝：{0}")]
+    Conflict(String),
+
+    /// 任务到达非 `succeeded` 的终态；退出码按任务错误码映射。
+    #[error("任务 {id} 未成功（{status}）：{message}")]
+    TaskFailed {
+        id: String,
+        status: String,
+        code: Option<String>,
+        message: String,
+    },
 }
 
 impl CliError {
@@ -65,6 +78,8 @@ impl CliError {
             Self::Config(_) => EXIT_USAGE,
             Self::Prompt(_) => EXIT_ERROR,
             Self::Unauthenticated(_) => EXIT_UNAUTHENTICATED,
+            Self::Conflict(_) => EXIT_CONFLICT,
+            Self::TaskFailed { code, .. } => exit_code_for_task(code.as_deref()),
         }
     }
 
@@ -99,11 +114,30 @@ impl CliError {
         };
         if self.is_not_found() {
             text.push_str(
-                "\n提示：该接口可能尚未在当前 Core 版本实现（计划中的 API）；\
+                "\n提示：后端未实现该接口（计划中的 API，或当前 Core 版本不含它）；\
                  请确认服务端版本，CLI 不会伪造结果。",
             );
         }
         text
+    }
+}
+
+/// 任务错误码 → 退出码；未知/缺失错误码按一般错误处理。
+#[must_use]
+pub fn exit_code_for_task(code: Option<&str>) -> i32 {
+    match code {
+        Some(code) if code == codes::CONFLICT => EXIT_CONFLICT,
+        Some(code) if code == codes::NOT_FOUND || code == codes::TASK_NOT_FOUND => EXIT_NOT_FOUND,
+        Some(code)
+            if code == codes::FORBIDDEN
+                || code == codes::STORAGE_DEVICE_PROTECTED
+                || code == codes::LOCKED =>
+        {
+            EXIT_FORBIDDEN
+        }
+        Some(code) if code == codes::REAUTH_REQUIRED => EXIT_REAUTH_REQUIRED,
+        Some(code) if code == codes::VALIDATION => EXIT_USAGE,
+        _ => EXIT_ERROR,
     }
 }
 
@@ -211,7 +245,7 @@ mod tests {
         };
         assert!(error.is_not_found());
         let rendered = error.render();
-        assert!(rendered.contains("尚未在当前 Core 版本实现"), "{rendered}");
+        assert!(rendered.contains("后端未实现"), "{rendered}");
         assert_eq!(error.exit_code(), EXIT_NOT_FOUND);
 
         let error = CliError::Http {
@@ -220,7 +254,54 @@ mod tests {
             body: "boom".to_owned(),
         };
         assert!(!error.is_not_found());
-        assert!(!error.render().contains("尚未在当前 Core 版本实现"));
+        assert!(!error.render().contains("后端未实现"));
+    }
+
+    #[test]
+    fn conflict_and_task_failures_have_stable_codes() {
+        assert_eq!(
+            CliError::Conflict("计划存在阻塞项".to_owned()).exit_code(),
+            EXIT_CONFLICT
+        );
+
+        let failed = CliError::TaskFailed {
+            id: "t1".to_owned(),
+            status: "failed".to_owned(),
+            code: Some(codes::STORAGE_DEVICE_PROTECTED.to_owned()),
+            message: "设备受保护".to_owned(),
+        };
+        assert_eq!(failed.exit_code(), EXIT_FORBIDDEN);
+        assert!(failed.render().contains("设备受保护"));
+
+        let cancelled = CliError::TaskFailed {
+            id: "t2".to_owned(),
+            status: "cancelled".to_owned(),
+            code: None,
+            message: "已取消".to_owned(),
+        };
+        assert_eq!(cancelled.exit_code(), EXIT_ERROR);
+    }
+
+    #[test]
+    fn task_error_codes_map_to_exit_codes() {
+        assert_eq!(exit_code_for_task(None), EXIT_ERROR);
+        assert_eq!(exit_code_for_task(Some(codes::CONFLICT)), EXIT_CONFLICT);
+        assert_eq!(exit_code_for_task(Some(codes::NOT_FOUND)), EXIT_NOT_FOUND);
+        assert_eq!(
+            exit_code_for_task(Some(codes::TASK_NOT_FOUND)),
+            EXIT_NOT_FOUND
+        );
+        assert_eq!(exit_code_for_task(Some(codes::FORBIDDEN)), EXIT_FORBIDDEN);
+        assert_eq!(
+            exit_code_for_task(Some(codes::STORAGE_DEVICE_PROTECTED)),
+            EXIT_FORBIDDEN
+        );
+        assert_eq!(
+            exit_code_for_task(Some(codes::REAUTH_REQUIRED)),
+            EXIT_REAUTH_REQUIRED
+        );
+        assert_eq!(exit_code_for_task(Some(codes::VALIDATION)), EXIT_USAGE);
+        assert_eq!(exit_code_for_task(Some("unknown.code")), EXIT_ERROR);
     }
 
     #[test]

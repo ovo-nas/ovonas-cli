@@ -187,6 +187,6 @@ mod tests {
             body: String::new(),
         };
         assert_eq!(error.exit_code(), crate::error::EXIT_NOT_FOUND);
-        assert!(error.render().contains("尚未在当前 Core 版本实现"));
+        assert!(error.render().contains("后端未实现"));
     }
 }

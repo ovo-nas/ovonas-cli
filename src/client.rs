@@ -430,6 +430,15 @@ pub fn app_path(app: &str, suffix: &str) -> Result<String, CliError> {
     Ok(api_path(&format!("/apps/{id}{suffix}")))
 }
 
+/// `/api/v1/storage/devices/{stable_id}{suffix}`。
+///
+/// 稳定标识通常是 `/dev/disk/by-id/...`，其中的 `/` 必须整体编码成一个路径片段，
+/// 否则会被解释成多级路径。
+pub fn device_path(stable_id: &str, suffix: &str) -> Result<String, CliError> {
+    let id = path_segment("设备稳定标识", stable_id)?;
+    Ok(api_path(&format!("/storage/devices/{id}{suffix}")))
+}
+
 /// 追加查询参数；键值都做百分号编码。路径本身由内部代码构造，不含用户可控的 `?`。
 #[must_use]
 pub fn with_query(path: &str, params: &[(&str, &str)]) -> String {

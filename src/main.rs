@@ -16,6 +16,7 @@ use client::{Client, ClientOptions};
 use commands::apps::AppsCommand;
 use commands::files::FilesCommand;
 use commands::storage::StorageCommand;
+use commands::tasks::TasksCommand;
 use error::CliError;
 use output::Printer;
 
@@ -61,8 +62,11 @@ enum Command {
     Status,
     /// 查询系统信息。
     System,
-    /// 列出任务，或查看单个任务。
+    /// 列出任务、查看任务详情，或等待任务到达终态。
+    #[command(args_conflicts_with_subcommands = true)]
     Tasks {
+        #[command(subcommand)]
+        command: Option<TasksCommand>,
         /// 任务 ID；省略则列出全部任务。
         id: Option<String>,
     },
@@ -85,7 +89,7 @@ enum Command {
         #[arg(long, visible_alias = "username", value_name = "NAME")]
         user: Option<String>,
     },
-    /// 存储设备与存储池（只读）。
+    /// 存储设备与存储池（只读视图 + 高危变更操作）。
     Storage {
         #[command(subcommand)]
         command: StorageCommand,
@@ -138,7 +142,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
     match cli.command {
         Command::Status => commands::status::run(&mut client),
         Command::System => commands::system::run(&mut client),
-        Command::Tasks { id } => commands::tasks::run(&mut client, id),
+        Command::Tasks { command, id } => commands::tasks::run(&mut client, command, id),
         Command::Reauth {
             op,
             target,
@@ -191,13 +195,55 @@ mod tests {
         assert!(cli.insecure);
         assert_eq!(cli.server, "https://nas.local:8443");
         match cli.command {
-            Command::Tasks { id } => assert_eq!(id.as_deref(), Some("abc")),
+            Command::Tasks { id, command } => {
+                assert_eq!(id.as_deref(), Some("abc"));
+                assert!(command.is_none());
+            }
             other => panic!("unexpected: {other:?}"),
         }
 
         let cli = parse(&["ovocli", "tasks", "--json"]).expect("parse");
         assert!(cli.json);
-        assert!(matches!(cli.command, Command::Tasks { id: None }));
+        assert!(matches!(
+            cli.command,
+            Command::Tasks {
+                id: None,
+                command: None
+            }
+        ));
+    }
+
+    #[test]
+    fn tasks_subcommands_are_parsed() {
+        let cli = parse(&["ovocli", "tasks", "wait", "t1", "--timeout", "5"]).expect("parse");
+        match cli.command {
+            Command::Tasks {
+                command: Some(TasksCommand::Wait { id, timeout }),
+                ..
+            } => {
+                assert_eq!(id, "t1");
+                assert_eq!(timeout, 5);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let cli = parse(&["ovocli", "tasks", "list"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Tasks {
+                command: Some(TasksCommand::List),
+                ..
+            }
+        ));
+
+        let cli = parse(&["ovocli", "tasks", "show", "t2"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Tasks {
+                command: Some(TasksCommand::Show { .. }),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -257,6 +303,88 @@ mod tests {
             } => assert_eq!(id, "p1"),
             other => panic!("unexpected: {other:?}"),
         }
+
+        let cli = parse(&[
+            "ovocli",
+            "storage",
+            "plan",
+            "--name",
+            "data",
+            "--fs",
+            "btrfs",
+            "--device",
+            "/dev/disk/by-id/ata-a",
+            "--device",
+            "/dev/disk/by-id/ata-b",
+            "--mount",
+            "/mnt/data",
+            "--data-profile",
+            "raid1",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Plan(_)
+            }
+        ));
+
+        let cli = parse(&[
+            "ovocli",
+            "storage",
+            "create",
+            "--plan-file",
+            "-",
+            "--yes",
+            "--wait",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Create(_)
+            }
+        ));
+
+        let cli =
+            parse(&["ovocli", "storage", "destroy", "p1", "--confirm", "data"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Destroy(_)
+            }
+        ));
+
+        for action in ["mount", "unmount", "scrub"] {
+            let cli = parse(&["ovocli", "storage", action, "p1"]).expect("parse");
+            assert!(matches!(cli.command, Command::Storage { .. }));
+        }
+
+        let cli = parse(&["ovocli", "storage", "forget", "p1"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Forget { .. }
+            }
+        ));
+
+        let cli = parse(&[
+            "ovocli",
+            "storage",
+            "wipe",
+            "/dev/disk/by-id/ata-a",
+            "--level",
+            "full-zero",
+            "--confirm",
+            "/dev/disk/by-id/ata-a",
+        ])
+        .expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Storage {
+                command: StorageCommand::Wipe(_)
+            }
+        ));
 
         let cli = parse(&[
             "ovocli",

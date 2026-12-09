@@ -59,12 +59,22 @@ struct ReauthResponse {
     expires_at: Option<String>,
 }
 
-/// 一次成功的二次认证（不含令牌）。
+/// 一次成功的二次认证（不含令牌的展示字段；令牌只在内存里）。
 #[derive(Debug, Clone)]
 pub struct Grant {
     pub target: String,
     pub operation_digest: String,
     pub expires_at: Option<String>,
+    /// 一次性票据原文：只有需要把它放进请求体的命令（存储创建/磁盘清空）才取用。
+    ticket: Option<SecretString>,
+}
+
+impl Grant {
+    /// 票据只在调用方的请求体内短暂使用；`Debug` 已打码，永不打印。
+    #[must_use]
+    pub fn ticket(&self) -> Option<&SecretString> {
+        self.ticket.as_ref()
+    }
 }
 
 /// 展示给用户的重新认证结果（不含任何凭据）。
@@ -117,11 +127,27 @@ pub fn run(
 ///
 /// 高危命令（`files rm`、`apps install/remove/update`）复用它；令牌不返回给调用方，
 /// 调用方只能通过 [`Client::has_ticket`] 确认已就绪。
+/// 操作摘要在这里由 CLI 计算（与 Core/Helper 共用 [`operation_digest`] 规则）。
 pub fn authorize(
     client: &mut Client,
     operation: OperationKind,
     target: &str,
     plan: &Value,
+    user: Option<&str>,
+) -> Result<Grant, CliError> {
+    let digest = operation_digest(operation, target, plan);
+    authorize_with_digest(client, operation, target, &digest, user)
+}
+
+/// 同 [`authorize`]，但使用调用方给出的操作摘要。
+///
+/// 存储池创建/导入的摘要由 `POST /storage/pools/plan` 返回，是后端真正会校验的值；
+/// CLI 不得用本地重算值替换它，否则票据与提交体不一致。
+pub fn authorize_with_digest(
+    client: &mut Client,
+    operation: OperationKind,
+    target: &str,
+    digest: &str,
     user: Option<&str>,
 ) -> Result<Grant, CliError> {
     if !client.has_session() {
@@ -132,7 +158,7 @@ pub fn authorize(
         ));
     }
     ensure_interactive()?;
-    let admin_user = resolve_admin_user(user);
+    let admin_user = resolve_admin_user(user)?;
     let label = admin_user.as_deref().unwrap_or("当前登录用户");
     let password = rpassword::prompt_password(format!(
         "请输入 {label} 的 sudo 密码（仅本次使用，不保存）："
@@ -142,13 +168,12 @@ pub fn authorize(
         return Err(CliError::Prompt("密码为空，已取消".to_owned()));
     }
 
-    let digest = operation_digest(operation, target, plan);
     let body = ReauthRequest {
         admin_user: admin_user.as_deref(),
         password: SecretString::new(password),
         op: operation.as_str(),
         target,
-        operation_digest: &digest,
+        operation_digest: digest,
     };
     client.ensure_csrf()?;
     let response: ReauthResponse = client.post(&api_path("/auth/reauth"), &body)?;
@@ -189,8 +214,9 @@ pub fn authorize(
 
     Ok(Grant {
         target: target.to_owned(),
-        operation_digest: digest,
+        operation_digest: digest.to_owned(),
         expires_at: response.expires_at,
+        ticket: Some(token),
     })
 }
 
@@ -266,12 +292,58 @@ fn parse_plan(raw: Option<&str>) -> Result<Value, CliError> {
     }
 }
 
-fn resolve_admin_user(user: Option<&str>) -> Option<String> {
-    user.map(str::to_owned)
-        .or_else(|| std::env::var("SUDO_USER").ok())
-        .or_else(|| std::env::var("USER").ok())
+fn resolve_admin_user(user: Option<&str>) -> Result<Option<String>, CliError> {
+    if let Some(name) = user.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(Some(name.to_owned()));
+    }
+    let default = std::env::var("USER")
+        .ok()
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty());
+    // 通过 sudo 运行时，$SUDO_USER 就是可信的调用者；否则用 $USER 作为提示默认值。
+    let sudo_user = std::env::var("SUDO_USER").ok();
+    match pick_admin_user(None, sudo_user, default.clone()) {
+        // 有默认值时仍然提示，让用户能换成别的宿主机账号；直接回车即用默认值。
+        Some(name) => prompt_admin_user(Some(&name)),
+        None => prompt_admin_user(None),
+    }
+}
+
+/// 纯选择逻辑（无 IO，便于测试）：显式参数 > `$SUDO_USER` > `$USER`。
+fn pick_admin_user(
+    user: Option<&str>,
+    sudo_user: Option<String>,
+    default_user: Option<String>,
+) -> Option<String> {
+    let clean = |value: String| {
+        let value = value.trim().to_owned();
+        if value.is_empty() { None } else { Some(value) }
+    };
+    user.map(str::to_owned)
+        .and_then(clean)
+        .or_else(|| sudo_user.and_then(clean))
+        .or_else(|| default_user.and_then(clean))
+}
+
+fn prompt_admin_user(default: Option<&str>) -> Result<Option<String>, CliError> {
+    use std::io::Write;
+    let label = match default {
+        Some(name) => format!("宿主机管理员用户名（用于 sudo 校验，回车使用 {name}）："),
+        None => "宿主机管理员用户名（用于 sudo 校验）：".to_owned(),
+    };
+    eprint!("{label}");
+    std::io::stderr()
+        .flush()
+        .map_err(|error| CliError::Prompt(error.to_string()))?;
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|error| CliError::Prompt(error.to_string()))?;
+    let name = line.trim();
+    if name.is_empty() {
+        return Ok(default.map(str::to_owned));
+    }
+    Ok(Some(name.to_owned()))
 }
 
 /// 非交互环境明确报错，不静默失败（ADR-0017）。
@@ -438,5 +510,46 @@ mod tests {
         assert_ne!(a, b);
         let c = operation_digest(OperationKind::FilePurge, "pool:/x", &json!({"pool":"q"}));
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn reauth_request_uses_the_provided_digest_verbatim() {
+        // 存储计划接口返回的摘要必须原样进入 reauth 请求，不能被本地重算值替换。
+        let body = ReauthRequest {
+            admin_user: Some("alice"),
+            password: SecretString::new("hunter2"),
+            op: OperationKind::StoragePoolCreate.as_str(),
+            target: "pool:data",
+            operation_digest: "server-side-digest",
+        };
+        let value = serde_json::to_value(&body).expect("json");
+        assert_eq!(value["op"], "storage.pool.create");
+        assert_eq!(value["target"], "pool:data");
+        assert_eq!(value["operation_digest"], "server-side-digest");
+        assert_eq!(value["admin_user"], "alice");
+        assert_eq!(value["password"], "hunter2");
+        assert!(!format!("{body:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn admin_user_prefers_explicit_then_sudo_then_default() {
+        assert_eq!(
+            pick_admin_user(
+                Some("alice"),
+                Some("bob".to_owned()),
+                Some("carol".to_owned())
+            ),
+            Some("alice".to_owned())
+        );
+        assert_eq!(
+            pick_admin_user(None, Some("bob".to_owned()), Some("carol".to_owned())),
+            Some("bob".to_owned())
+        );
+        assert_eq!(
+            pick_admin_user(None, None, Some("carol".to_owned())),
+            Some("carol".to_owned())
+        );
+        assert_eq!(pick_admin_user(Some("  "), None, None), None);
+        assert_eq!(pick_admin_user(None, Some("  ".to_owned()), None), None);
     }
 }
