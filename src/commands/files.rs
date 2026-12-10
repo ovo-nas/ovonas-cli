@@ -156,11 +156,13 @@ fn mkdir(client: &mut Client, pool: &str, path: &str) -> Result<(), CliError> {
 }
 
 fn remove(client: &mut Client, pool: &str, path: &str, user: Option<&str>) -> Result<(), CliError> {
+    // Core/Helper 使用相对路径；统一去掉开头的 /，保证票据摘要一致。
+    let path = path.trim_start_matches('/');
     let target = format!("{pool}:{path}");
     let plan = json!({ "pool": pool, "path": path });
     // 先补齐 CSRF，避免票据被消耗在 `/auth/session` 这个前置 GET 上。
     client.ensure_csrf()?;
-    let grant = reauth::authorize(client, OperationKind::FilePurge, &target, &plan, user)?;
+    let grant = reauth::authorize(client, OperationKind::FileDelete, &target, &plan, user)?;
     if !client.has_ticket() {
         return Err(CliError::Protocol(
             "未获得一次性授权票据，已中止删除".to_owned(),
@@ -168,7 +170,7 @@ fn remove(client: &mut Client, pool: &str, path: &str, user: Option<&str>) -> Re
     }
     let url = with_query(&pool_path(pool, "/files")?, &[("path", path)]);
     let response = client.delete_value(&url)?;
-    emit_mutation_with_grant(client, "file.purge", target, response, &grant)
+    emit_mutation_with_grant(client, "file.delete", target, response, &grant)
 }
 
 fn download(client: &mut Client, pool: &str, path: &str, output: &Path) -> Result<(), CliError> {

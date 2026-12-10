@@ -31,6 +31,7 @@ pub const KNOWN_OPERATIONS: &[&str] = &[
     "app.update",
     "app.uninstall",
     "config.restore",
+    "file.delete",
     "file.purge",
 ];
 
@@ -386,6 +387,10 @@ mod tests {
         assert_eq!(
             parse_operation("storage.btrfs.device-remove").expect("parse"),
             OperationKind::BtrfsDeviceRemove
+        );
+        assert_eq!(
+            parse_operation("FILE.DELETE").expect("parse"),
+            OperationKind::FileDelete
         );
         assert_eq!(
             parse_operation("FILE.PURGE").expect("parse"),
