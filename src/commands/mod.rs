@@ -13,6 +13,7 @@ pub mod files;
 pub mod login;
 pub mod reauth;
 pub mod services;
+pub mod shares;
 pub mod status;
 pub mod storage;
 pub mod system;

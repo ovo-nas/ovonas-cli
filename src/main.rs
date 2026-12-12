@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use client::{Client, ClientOptions};
 use commands::apps::AppsCommand;
 use commands::files::FilesCommand;
+use commands::shares::SharesCommand;
 use commands::storage::StorageCommand;
 use commands::tasks::TasksCommand;
 use error::CliError;
@@ -99,6 +100,11 @@ enum Command {
         #[command(subcommand)]
         command: FilesCommand,
     },
+    /// SMB / WebDAV / FTP 共享定义。
+    Shares {
+        #[command(subcommand)]
+        command: SharesCommand,
+    },
     /// 应用列表、搜索、安装、卸载与更新。
     Apps {
         #[command(subcommand)]
@@ -152,6 +158,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Command::Login { user } => commands::login::run(&mut client, user),
         Command::Storage { command } => commands::storage::run(&mut client, command),
         Command::Files { command } => commands::files::run(&mut client, command),
+        Command::Shares { command } => commands::shares::run(&mut client, command),
         Command::Apps { command } => commands::apps::run(&mut client, command),
         Command::Services => commands::services::run(&mut client),
         Command::Users => commands::users::run(&mut client),
