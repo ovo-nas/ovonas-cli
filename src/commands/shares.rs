@@ -15,6 +15,7 @@ pub enum Protocol {
     Smb,
     Webdav,
     Ftp,
+    Nfs,
 }
 
 impl Protocol {
@@ -23,6 +24,7 @@ impl Protocol {
             Self::Smb => "smb",
             Self::Webdav => "webdav",
             Self::Ftp => "ftp",
+            Self::Nfs => "nfs",
         }
     }
 }
@@ -49,6 +51,9 @@ pub enum SharesCommand {
         guest_ok: bool,
         #[arg(long)]
         comment: Option<String>,
+        /// NFS 客户端列表（仅 --protocol nfs 使用）。
+        #[arg(long, default_value = "*")]
+        nfs_clients: String,
     },
     /// 删除共享（只删配置，不碰文件）。
     Delete {
@@ -82,6 +87,7 @@ pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> 
             read_only,
             guest_ok,
             comment,
+            nfs_clients,
         } => create(
             client,
             &name,
@@ -91,6 +97,7 @@ pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> 
             read_only,
             guest_ok,
             comment.as_deref(),
+            &nfs_clients,
         ),
         SharesCommand::Delete { id } => delete(client, &id),
     }
@@ -128,6 +135,7 @@ fn create(
     read_only: bool,
     guest_ok: bool,
     comment: Option<&str>,
+    nfs_clients: &str,
 ) -> Result<(), CliError> {
     client.ensure_csrf()?;
     let response = client.post_value(
@@ -140,6 +148,7 @@ fn create(
             "read_only": read_only,
             "guest_ok": guest_ok,
             "comment": comment,
+            "nfs_clients": nfs_clients,
         }),
     )?;
     let share: Share = serde_json::from_value(response)
