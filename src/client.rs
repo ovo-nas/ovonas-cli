@@ -551,7 +551,30 @@ impl Session {
                 )));
             }
         }
-        let text = std::fs::read_to_string(&path).map_err(|error| {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(0o400000); // O_NOFOLLOW
+        }
+        let mut file = options.open(&path).map_err(|error| {
+            CliError::Config(format!("无法读取会话文件 {}：{error}", path.display()))
+        })?;
+        let metadata = file.metadata().map_err(|error| {
+            CliError::Config(format!(
+                "无法读取会话文件元数据 {}：{error}",
+                path.display()
+            ))
+        })?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(CliError::Config(format!(
+                "会话文件 {} 必须是权限 0600 的普通文件",
+                path.display()
+            )));
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text).map_err(|error| {
             CliError::Config(format!("无法读取会话文件 {}：{error}", path.display()))
         })?;
         let mut cookies = BTreeMap::new();
@@ -651,21 +674,36 @@ impl Session {
             text.push_str(value);
             text.push('\n');
         }
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temp = parent.join(format!(
+            ".{}.tmp.{}.{stamp}",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("session"),
+            std::process::id()
+        ));
         let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true).mode(0o600);
-        let mut file = options.open(path).map_err(|error| {
-            CliError::Config(format!("无法写入会话文件 {}：{error}", path.display()))
+        options.write(true).create_new(true).mode(0o600);
+        let mut file = options.open(&temp).map_err(|error| {
+            CliError::Config(format!("无法写入会话临时文件 {}：{error}", temp.display()))
         })?;
         file.write_all(text.as_bytes()).map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
             CliError::Config(format!("无法写入会话文件 {}：{error}", path.display()))
         })?;
         file.sync_all().map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
             CliError::Config(format!("无法同步会话文件 {}：{error}", path.display()))
         })?;
-        // `mode` 只在创建时生效；显式收紧已存在文件的权限。
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |error| CliError::Config(format!("无法设置会话文件权限 {}：{error}", path.display())),
-        )?;
+        drop(file);
+        std::fs::rename(&temp, path).map_err(|error| {
+            let _ = std::fs::remove_file(&temp);
+            CliError::Config(format!("无法替换会话文件 {}：{error}", path.display()))
+        })?;
         Ok(())
     }
 }
