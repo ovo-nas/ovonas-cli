@@ -126,11 +126,11 @@ mod tests {
     #[test]
     fn aliases_are_accepted() {
         let dep: Dependency = serde_json::from_str(
-            r#"{"id":"docker","kind":"optional","install_hint":"apt install docker.io"}"#,
+            r#"{"id":"podman","kind":"optional","install_hint":"apt install podman"}"#,
         )
         .expect("dep");
-        assert_eq!(dep.name, "docker");
+        assert_eq!(dep.name, "podman");
         assert_eq!(dep.level.as_deref(), Some("optional"));
-        assert_eq!(dep.install.as_deref(), Some("apt install docker.io"));
+        assert_eq!(dep.install.as_deref(), Some("apt install podman"));
     }
 }
