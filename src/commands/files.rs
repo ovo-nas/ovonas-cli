@@ -7,8 +7,8 @@
 //! - `GET    /api/v1/storage/pools/{uuid}/files/content?path=...`      下载
 //! - `PUT    /api/v1/storage/pools/{uuid}/files?path=...`              上传（`application/octet-stream`）
 //!
-//! 删除属于高危操作（§21.1 "永久删除文件"），必须先完成一次 `reauth` 并把
-//! 一次性票据随请求发送；CLI 不缓存票据，也不在失败后重试。
+//! 普通删除进入回收站，不需要二次认证；`purge` 永久删除仍必须完成一次
+//! `reauth` 并把一次性票据随请求发送。
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -41,8 +41,15 @@ pub enum FilesCommand {
         /// 池内逻辑路径。
         path: String,
     },
-    /// 删除文件或目录（高危：先 sudo 二次认证，再发送删除请求）。
+    /// 删除文件或目录到回收站（不需要二次认证）。
     Rm {
+        /// 存储池 UUID。
+        pool: String,
+        /// 池内逻辑路径。
+        path: String,
+    },
+    /// 永久删除文件或目录（高危：先 sudo 二次认证）。
+    Purge {
         /// 存储池 UUID。
         pool: String,
         /// 池内逻辑路径。
@@ -77,7 +84,8 @@ pub fn run(client: &mut Client, command: FilesCommand) -> Result<(), CliError> {
     match command {
         FilesCommand::Ls { pool, path } => list(client, &pool, &path),
         FilesCommand::Mkdir { pool, path } => mkdir(client, &pool, &path),
-        FilesCommand::Rm { pool, path, user } => remove(client, &pool, &path, user.as_deref()),
+        FilesCommand::Rm { pool, path } => remove(client, &pool, &path),
+        FilesCommand::Purge { pool, path, user } => purge(client, &pool, &path, user.as_deref()),
         FilesCommand::Download { pool, path, output } => download(client, &pool, &path, &output),
         FilesCommand::Upload { pool, path, file } => upload(client, &pool, &path, &file),
     }
@@ -155,22 +163,29 @@ fn mkdir(client: &mut Client, pool: &str, path: &str) -> Result<(), CliError> {
     emit_mutation(client, "files.mkdir", format!("{pool}:{path}"), response)
 }
 
-fn remove(client: &mut Client, pool: &str, path: &str, user: Option<&str>) -> Result<(), CliError> {
-    // Core/Helper 使用相对路径；统一去掉开头的 /，保证票据摘要一致。
-    let path = path.trim_start_matches('/');
-    let target = format!("{pool}:{path}");
-    let plan = json!({ "pool": pool, "path": path });
-    // 先补齐 CSRF，避免票据被消耗在 `/auth/session` 这个前置 GET 上。
+fn remove(client: &mut Client, pool: &str, path: &str) -> Result<(), CliError> {
     client.ensure_csrf()?;
-    let grant = reauth::authorize(client, OperationKind::FileDelete, &target, &plan, user)?;
-    if !client.has_ticket() {
-        return Err(CliError::Protocol(
-            "未获得一次性授权票据，已中止删除".to_owned(),
-        ));
-    }
+    let path = path.trim_start_matches('/');
     let url = with_query(&pool_path(pool, "/files")?, &[("path", path)]);
     let response = client.delete_value(&url)?;
-    emit_mutation_with_grant(client, "file.delete", target, response, &grant)
+    emit_mutation(client, "file.trash", format!("{pool}:{path}"), response)
+}
+
+fn purge(client: &mut Client, pool: &str, path: &str, user: Option<&str>) -> Result<(), CliError> {
+    // Core/Helper 使用相对路径；统一去掉首尾 /，保证票据摘要一致。
+    let path = path.trim_matches('/');
+    let target = format!("{pool}:{path}");
+    let plan = json!({ "pool": pool, "path": path });
+    client.ensure_csrf()?;
+    let grant = reauth::authorize(client, OperationKind::FilePurge, &target, &plan, user)?;
+    if !client.has_ticket() {
+        return Err(CliError::Protocol(
+            "未获得一次性授权票据，已中止永久删除".to_owned(),
+        ));
+    }
+    let url = with_query(&pool_path(pool, "/files/purge")?, &[("path", path)]);
+    let response = client.delete_value(&url)?;
+    emit_mutation_with_grant(client, "file.purge", target, response, &grant)
 }
 
 fn download(client: &mut Client, pool: &str, path: &str, output: &Path) -> Result<(), CliError> {

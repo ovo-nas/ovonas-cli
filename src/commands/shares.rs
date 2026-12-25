@@ -6,7 +6,7 @@ use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::client::Client;
+use crate::client::{Client, api_path};
 use crate::commands::list_from_value;
 use crate::error::CliError;
 
@@ -51,9 +51,9 @@ pub enum SharesCommand {
         guest_ok: bool,
         #[arg(long)]
         comment: Option<String>,
-        /// NFS 客户端列表（仅 --protocol nfs 使用）。
-        #[arg(long, default_value = "*")]
-        nfs_clients: String,
+        /// NFS 客户端列表（仅 --protocol nfs 使用；必须显式填写 IP/CIDR）。
+        #[arg(long)]
+        nfs_clients: Option<String>,
     },
     /// 删除共享（只删配置，不碰文件）。
     Delete {
@@ -97,14 +97,14 @@ pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> 
             read_only,
             guest_ok,
             comment.as_deref(),
-            &nfs_clients,
+            nfs_clients.as_deref(),
         ),
         SharesCommand::Delete { id } => delete(client, &id),
     }
 }
 
 fn list(client: &mut Client) -> Result<(), CliError> {
-    let value = client.get_value("/shares")?;
+    let value = client.get_value(&api_path("/shares"))?;
     let shares: Vec<Share> = list_from_value("shares list", value, &["items", "shares"])?;
     let printer = client.printer();
     if printer.is_json() {
@@ -135,11 +135,23 @@ fn create(
     read_only: bool,
     guest_ok: bool,
     comment: Option<&str>,
-    nfs_clients: &str,
+    nfs_clients: Option<&str>,
 ) -> Result<(), CliError> {
+    let nfs_clients = match protocol {
+        Protocol::Nfs => {
+            let value = nfs_clients.map(str::trim).unwrap_or_default();
+            if value.is_empty() || value == "*" {
+                return Err(CliError::Config(
+                    "NFS 共享必须通过 --nfs-clients 显式填写 IP/CIDR（禁止 *）".to_owned(),
+                ));
+            }
+            Some(value)
+        }
+        _ => None,
+    };
     client.ensure_csrf()?;
     let response = client.post_value(
-        "/shares",
+        &api_path("/shares"),
         &json!({
             "name": name,
             "protocol": protocol.as_str(),
@@ -161,7 +173,7 @@ fn create(
 
 fn delete(client: &mut Client, id: &str) -> Result<(), CliError> {
     client.ensure_csrf()?;
-    client.delete_value(&format!("/shares/{id}"))?;
+    client.delete_value(&api_path(&format!("/shares/{id}")))?;
     client.printer().line(format!("已删除共享 {id}"));
     Ok(())
 }

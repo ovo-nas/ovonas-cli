@@ -4,9 +4,9 @@ ovoNAS 统一命令行客户端 `ovocli`：只通过 Core 的 `/api/v1` 访问�
 
 ## 配置与认证
 
-- 默认连接 `http://127.0.0.1:8443`（可通过全局参数/环境变量指定）。
+- 默认连接 `https://127.0.0.1:8443`；本地 `make dev-ui` 的 HTTP 实例使用 `--server http://127.0.0.1:8443`。
 - 登录：`ovocli login --user <name>`，会话默认只在内存中；显式 `--cookie-file` 才写入 0600 文件（仅开发用途）。
-- 高危操作需要输入宿主机 sudo 密码，通过 `POST /api/v1/auth/reauth` 获取一次性票据；票据不落盘。
+- 高危操作需要输入密码，通过 `POST /api/v1/auth/reauth` 获取一次性票据；票据不落盘。普通 `files rm` 只移入回收站，无需二次认证；`files purge` 永久删除仍需要票据。
 - 输出默认人类可读；`--json` 向 stdout 输出单个 JSON，提示/错误走 stderr。
 - 退出码：0 成功、1 一般错误、2 参数错误、3 网络不可达、4 未认证、5 无权限、6 不存在/未实现、7 冲突、8 服务端错误、9 需要重新认证。
 
@@ -25,6 +25,8 @@ ovocli storage destroy <UUID> --confirm <POOL_NAME> [--user NAME] [--wait]
 ovocli storage forget <UUID> [--user NAME]
 ovocli storage wipe <STABLE_ID> [--level signatures|full-zero] [--confirm <STABLE_ID>] [--wait]
 ovocli files ls|mkdir|rm|download|upload <pool> <path> [-o FILE] [-f FILE]
+ovocli files purge <pool> <path> [--user NAME]
+ovocli shares list | shares create <name> --protocol <smb|webdav|ftp|nfs> --pool <UUID> [--nfs-clients CIDR]
 ovocli apps list | apps search <q> | apps install|remove|update <id>
 ovocli audit --limit N
 ovocli login --user <name> [--cookie-file PATH]

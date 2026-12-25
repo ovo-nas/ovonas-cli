@@ -15,7 +15,7 @@ use ovonas_common::rpc::OperationKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::client::{Client, api_path, app_path, with_query};
+use crate::client::{Client, api_path, app_path};
 use crate::commands::{MutationOutcome, emit_mutation, reauth};
 use crate::error::CliError;
 
@@ -102,16 +102,34 @@ fn list(client: &mut Client) -> Result<(), CliError> {
 }
 
 fn search(client: &mut Client, query: &str) -> Result<(), CliError> {
-    if query.trim().is_empty() {
+    let keyword = query.trim().to_lowercase();
+    if keyword.is_empty() {
         return Err(CliError::Config("搜索关键词不能为空".to_owned()));
     }
-    let url = with_query(&api_path("/apps/search"), &[("q", query)]);
-    let value = client.get_value(&url)?;
-    print_apps(client, value, "apps search")
+    let value = client.get_value(&api_path("/apps"))?;
+    let apps: Vec<App> = super::list_from_value("apps list", value, &["apps", "items"])?;
+    let filtered: Vec<App> = apps
+        .into_iter()
+        .filter(|app| {
+            [
+                &app.id,
+                &app.name,
+                app.description.as_deref().unwrap_or(""),
+                app.category.as_deref().unwrap_or(""),
+            ]
+            .iter()
+            .any(|field| field.to_lowercase().contains(&keyword))
+        })
+        .collect();
+    print_app_list(client, &filtered)
 }
 
 fn print_apps(client: &mut Client, value: Value, what: &str) -> Result<(), CliError> {
     let apps: Vec<App> = super::list_from_value(what, value, &["apps", "items"])?;
+    print_app_list(client, &apps)
+}
+
+fn print_app_list(client: &mut Client, apps: &[App]) -> Result<(), CliError> {
     let printer = client.printer();
     if printer.is_json() {
         return printer.emit(&apps);
@@ -120,7 +138,7 @@ fn print_apps(client: &mut Client, value: Value, what: &str) -> Result<(), CliEr
         printer.line("没有匹配的应用。");
         return Ok(());
     }
-    for app in &apps {
+    for app in apps {
         let mut line = format!(
             "{:<28} {:<12} {:<10}",
             app.label(),
