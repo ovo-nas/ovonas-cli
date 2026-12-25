@@ -6,7 +6,7 @@ ovoNAS 统一命令行客户端 `ovocli`：只通过 Core 的 `/api/v1` 访问�
 
 - 默认连接 `https://127.0.0.1:8443`；本地 `make dev-ui` 的 HTTP 实例使用 `--server http://127.0.0.1:8443`。
 - 登录：`ovocli login --user <name>`，会话默认只在内存中；显式 `--cookie-file` 才写入 0600 文件（仅开发用途）。
-- 高危操作需要输入密码，通过 `POST /api/v1/auth/reauth` 获取一次性票据；票据不落盘。普通 `files rm` 只移入回收站，无需二次认证；`files purge` 永久删除仍需要票据。
+- 高危操作需要输入当前会话用户的 Linux 密码，通过 `POST /api/v1/auth/reauth` 获取一次性票据；票据不落盘。旧 `--user` 参数仅为兼容保留，Core 固定校验当前会话用户。普通 `files rm` 只移入回收站，无需二次认证；`files purge` 永久删除仍需要票据。
 - 输出默认人类可读；`--json` 向 stdout 输出单个 JSON，提示/错误走 stderr。
 - 退出码：0 成功、1 一般错误、2 参数错误、3 网络不可达、4 未认证、5 无权限、6 不存在/未实现、7 冲突、8 服务端错误、9 需要重新认证。
 

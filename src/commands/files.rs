@@ -54,7 +54,7 @@ pub enum FilesCommand {
         pool: String,
         /// 池内逻辑路径。
         path: String,
-        /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
+        /// 已弃用（保留兼容）：Core 固定校验当前会话用户。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
     },

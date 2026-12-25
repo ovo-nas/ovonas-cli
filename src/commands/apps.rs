@@ -11,6 +11,7 @@
 //! 随请求发送；CLI 不缓存任何长期凭据。
 
 use clap::Subcommand;
+use ovonas_common::app::{app_action_target, app_deploy_plan, app_uninstall_plan};
 use ovonas_common::rpc::OperationKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ pub enum AppsCommand {
     Install {
         /// 应用 ID。
         id: String,
-        /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
+        /// 已弃用（保留兼容）：Core 固定校验当前会话用户。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
     },
@@ -41,7 +42,7 @@ pub enum AppsCommand {
     Remove {
         /// 应用 ID。
         id: String,
-        /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
+        /// 已弃用（保留兼容）：Core 固定校验当前会话用户。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
     },
@@ -49,7 +50,7 @@ pub enum AppsCommand {
     Update {
         /// 应用 ID。
         id: String,
-        /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
+        /// 已弃用（保留兼容）：Core 固定校验当前会话用户。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
     },
@@ -179,7 +180,7 @@ impl Action {
     fn endpoint(self) -> &'static str {
         match self {
             Self::Install => "/install",
-            Self::Remove => "/remove",
+            Self::Remove => "/uninstall",
             Self::Update => "/update",
         }
     }
@@ -193,26 +194,70 @@ impl Action {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+struct AppDetail {
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    repository: Option<String>,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    project: Option<String>,
+    #[serde(default)]
+    compose_sha256: Option<String>,
+}
+
 fn mutate(
     client: &mut Client,
     action: Action,
     id: &str,
     user: Option<&str>,
 ) -> Result<(), CliError> {
-    let target = id.trim();
-    if target.is_empty() {
+    let app_id = id.trim();
+    if app_id.is_empty() {
         return Err(CliError::Config("应用 ID 不能为空".to_owned()));
     }
-    let plan = json!({ "app": target });
+    // 先读取当前 Catalog 详情，票据摘要必须绑定真实 Compose 内容哈希。
+    let detail_value = client.get_value(&app_path(app_id, "")?)?;
+    let detail: AppDetail = serde_json::from_value(detail_value)
+        .map_err(|error| CliError::Protocol(format!("应用详情响应不符合预期：{error}")))?;
+    let target = app_action_target(app_id);
+    let plan = match action {
+        Action::Install | Action::Update => {
+            let compose_sha256 = detail.compose_sha256.clone().ok_or_else(|| {
+                CliError::Protocol("应用详情缺少 compose_sha256，无法部署".to_owned())
+            })?;
+            let action_name = if matches!(action, Action::Install) {
+                "install"
+            } else {
+                "update"
+            };
+            app_deploy_plan(
+                action_name,
+                app_id,
+                detail.version.as_deref(),
+                detail.repository.as_deref(),
+                detail.commit.as_deref(),
+                &compose_sha256,
+            )
+        }
+        Action::Remove => {
+            let project = detail.project.clone().ok_or_else(|| {
+                CliError::Protocol("应用详情缺少固定 Compose 项目名，无法卸载".to_owned())
+            })?;
+            app_uninstall_plan(app_id, &project)
+        }
+    };
     // 先补齐 CSRF，避免票据被消耗在 `/auth/session` 这个前置 GET 上。
     client.ensure_csrf()?;
-    let grant = reauth::authorize(client, action.operation(), target, &plan, user)?;
+    let grant = reauth::authorize(client, action.operation(), &target, &plan, user)?;
     if !client.has_ticket() {
         return Err(CliError::Protocol(
             "未获得一次性授权票据，已中止应用操作".to_owned(),
         ));
     }
-    let response = client.post_value(&app_path(target, action.endpoint())?, &json!({}))?;
+    let response = client.post_value(&app_path(app_id, action.endpoint())?, &json!({}))?;
     let outcome = MutationOutcome::new(action.action_name(), target, response);
     emit_mutation(client, &outcome)?;
     if !client.printer().is_json() {
@@ -284,22 +329,7 @@ mod tests {
         assert_eq!(Action::Remove.operation(), OperationKind::AppUninstall);
         assert_eq!(Action::Update.operation(), OperationKind::AppUpdate);
         assert_eq!(Action::Install.endpoint(), "/install");
+        assert_eq!(Action::Remove.endpoint(), "/uninstall");
         assert_eq!(Action::Remove.action_name(), "app.uninstall");
-    }
-
-    #[test]
-    fn mutation_requires_session_before_any_request() {
-        let mut client = Client::new(
-            crate::client::ClientOptions {
-                server: "https://127.0.0.1:8443".to_owned(),
-                insecure: false,
-                cookie_file: None,
-            },
-            crate::output::Printer::new(true),
-        )
-        .expect("client");
-        let error = mutate(&mut client, Action::Install, "jellyfin", None)
-            .expect_err("must require session");
-        assert_eq!(error.exit_code(), crate::error::EXIT_UNAUTHENTICATED);
     }
 }

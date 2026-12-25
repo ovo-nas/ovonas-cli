@@ -80,7 +80,7 @@ enum Command {
         /// 操作计划（JSON 对象）；用于计算 operation_digest，默认 `{}`。
         #[arg(long, value_name = "JSON")]
         plan: Option<String>,
-        /// 宿主机管理员用户名；默认取 $SUDO_USER / $USER。
+        /// 已弃用（保留兼容）：Core 固定校验当前会话用户。
         #[arg(long, value_name = "NAME")]
         user: Option<String>,
     },

@@ -159,18 +159,17 @@ pub fn authorize_with_digest(
         ));
     }
     ensure_interactive()?;
-    let admin_user = resolve_admin_user(user)?;
-    let label = admin_user.as_deref().unwrap_or("当前登录用户");
-    let password = rpassword::prompt_password(format!(
-        "请输入 {label} 的 sudo 密码（仅本次使用，不保存）："
-    ))
-    .map_err(|error| CliError::Prompt(error.to_string()))?;
+    // 兼容旧脚本的 --user 参数已不再影响认证目标：Core 固定使用当前会话用户。
+    let _ = user;
+    let password =
+        rpassword::prompt_password("请输入当前会话用户的 Linux 密码（仅本次使用，不保存）：")
+            .map_err(|error| CliError::Prompt(error.to_string()))?;
     if password.is_empty() {
         return Err(CliError::Prompt("密码为空，已取消".to_owned()));
     }
 
     let body = ReauthRequest {
-        admin_user: admin_user.as_deref(),
+        admin_user: None,
         password: SecretString::new(password),
         op: operation.as_str(),
         target,
@@ -293,60 +292,6 @@ fn parse_plan(raw: Option<&str>) -> Result<Value, CliError> {
     }
 }
 
-fn resolve_admin_user(user: Option<&str>) -> Result<Option<String>, CliError> {
-    if let Some(name) = user.map(str::trim).filter(|value| !value.is_empty()) {
-        return Ok(Some(name.to_owned()));
-    }
-    let default = std::env::var("USER")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    // 通过 sudo 运行时，$SUDO_USER 就是可信的调用者；否则用 $USER 作为提示默认值。
-    let sudo_user = std::env::var("SUDO_USER").ok();
-    match pick_admin_user(None, sudo_user, default.clone()) {
-        // 有默认值时仍然提示，让用户能换成别的宿主机账号；直接回车即用默认值。
-        Some(name) => prompt_admin_user(Some(&name)),
-        None => prompt_admin_user(None),
-    }
-}
-
-/// 纯选择逻辑（无 IO，便于测试）：显式参数 > `$SUDO_USER` > `$USER`。
-fn pick_admin_user(
-    user: Option<&str>,
-    sudo_user: Option<String>,
-    default_user: Option<String>,
-) -> Option<String> {
-    let clean = |value: String| {
-        let value = value.trim().to_owned();
-        if value.is_empty() { None } else { Some(value) }
-    };
-    user.map(str::to_owned)
-        .and_then(clean)
-        .or_else(|| sudo_user.and_then(clean))
-        .or_else(|| default_user.and_then(clean))
-}
-
-fn prompt_admin_user(default: Option<&str>) -> Result<Option<String>, CliError> {
-    use std::io::Write;
-    let label = match default {
-        Some(name) => format!("宿主机管理员用户名（用于 sudo 校验，回车使用 {name}）："),
-        None => "宿主机管理员用户名（用于 sudo 校验）：".to_owned(),
-    };
-    eprint!("{label}");
-    std::io::stderr()
-        .flush()
-        .map_err(|error| CliError::Prompt(error.to_string()))?;
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|error| CliError::Prompt(error.to_string()))?;
-    let name = line.trim();
-    if name.is_empty() {
-        return Ok(default.map(str::to_owned));
-    }
-    Ok(Some(name.to_owned()))
-}
-
 /// 非交互环境明确报错，不静默失败（ADR-0017）。
 fn ensure_interactive() -> Result<(), CliError> {
     use std::io::IsTerminal;
@@ -453,7 +398,7 @@ mod tests {
     #[test]
     fn request_body_does_not_leak_password_in_debug() {
         let body = ReauthRequest {
-            admin_user: Some("alice"),
+            admin_user: None,
             password: SecretString::new("hunter2"),
             op: "storage.mount",
             target: "/dev/disk/by-id/ata-demo",
@@ -521,7 +466,7 @@ mod tests {
     fn reauth_request_uses_the_provided_digest_verbatim() {
         // 存储计划接口返回的摘要必须原样进入 reauth 请求，不能被本地重算值替换。
         let body = ReauthRequest {
-            admin_user: Some("alice"),
+            admin_user: None,
             password: SecretString::new("hunter2"),
             op: OperationKind::StoragePoolCreate.as_str(),
             target: "pool:data",
@@ -531,30 +476,8 @@ mod tests {
         assert_eq!(value["op"], "storage.pool.create");
         assert_eq!(value["target"], "pool:data");
         assert_eq!(value["operation_digest"], "server-side-digest");
-        assert_eq!(value["admin_user"], "alice");
+        assert!(value.get("admin_user").is_none());
         assert_eq!(value["password"], "hunter2");
         assert!(!format!("{body:?}").contains("hunter2"));
-    }
-
-    #[test]
-    fn admin_user_prefers_explicit_then_sudo_then_default() {
-        assert_eq!(
-            pick_admin_user(
-                Some("alice"),
-                Some("bob".to_owned()),
-                Some("carol".to_owned())
-            ),
-            Some("alice".to_owned())
-        );
-        assert_eq!(
-            pick_admin_user(None, Some("bob".to_owned()), Some("carol".to_owned())),
-            Some("bob".to_owned())
-        );
-        assert_eq!(
-            pick_admin_user(None, None, Some("carol".to_owned())),
-            Some("carol".to_owned())
-        );
-        assert_eq!(pick_admin_user(Some("  "), None, None), None);
-        assert_eq!(pick_admin_user(None, Some("  ".to_owned()), None), None);
     }
 }
