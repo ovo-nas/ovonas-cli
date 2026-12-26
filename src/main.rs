@@ -100,7 +100,7 @@ enum Command {
         #[command(subcommand)]
         command: FilesCommand,
     },
-    /// SMB / WebDAV / FTP 共享定义。
+    /// SMB / WebDAV / FTP / NFS 协议开关。
     Shares {
         #[command(subcommand)]
         command: SharesCommand,

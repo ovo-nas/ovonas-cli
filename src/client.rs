@@ -195,6 +195,19 @@ impl Client {
         decode_value(path, &text)
     }
 
+    /// PATCH JSON，返回 JSON 值。
+    pub fn patch_value<B: Serialize>(&mut self, path: &str, body: &B) -> Result<Value, CliError> {
+        let payload = serde_json::to_vec(body)
+            .map_err(|error| CliError::Protocol(format!("无法序列化请求体：{error}")))?;
+        let text = self.send(
+            Method::PATCH,
+            path,
+            Some(Body::from(payload)),
+            Some("application/json"),
+        )?;
+        decode_value(path, &text)
+    }
+
     /// DELETE，返回 JSON 值；2xx 空响应视为 `null`。
     pub fn delete_value(&mut self, path: &str) -> Result<Value, CliError> {
         let text = self.send(Method::DELETE, path, None, None)?;

@@ -1,6 +1,6 @@
-//! `ovocli shares ...`：SMB / WebDAV / FTP 共享定义（§6）。
+//! `ovocli shares ...`：文件共享四协议开关（SMB / WebDAV / FTP / NFS）。
 //!
-//! 只通过 Core 的 `/api/v1/shares` 访问；不直接改 Samba/服务配置。
+//! 只通过 Core 的 `/api/v1/shares` 访问；协议启用后自动暴露在线存储池。
 
 use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
@@ -31,142 +31,100 @@ impl Protocol {
 
 #[derive(Debug, Subcommand)]
 pub enum SharesCommand {
-    /// 列出共享。
+    /// 列出 4 个文件共享协议及其开关状态。
     List,
-    /// 创建共享。
-    Create {
-        /// 共享名（2..=32 个字符）。
-        name: String,
-        #[arg(long, value_enum)]
+    /// 启用协议（NFS 可通过 --nfs-clients 同时设置客户端列表）。
+    Enable {
+        #[arg(value_enum)]
         protocol: Protocol,
-        /// 存储池 UUID。
-        #[arg(long)]
-        pool: String,
-        /// 池内相对路径；省略表示池根。
-        #[arg(long, default_value = "")]
-        path: String,
-        #[arg(long)]
-        read_only: bool,
-        #[arg(long)]
-        comment: Option<String>,
-        /// NFS 客户端列表（仅 --protocol nfs 使用；必须显式填写 IP/CIDR）。
+        /// NFS 客户端列表（空格分隔 IP/CIDR；禁止 *）。
         #[arg(long)]
         nfs_clients: Option<String>,
     },
-    /// 删除共享（只删配置，不碰文件）。
-    Delete {
-        /// 共享 id。
-        id: String,
+    /// 停用协议。
+    Disable {
+        #[arg(value_enum)]
+        protocol: Protocol,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Share {
-    pub id: String,
-    pub name: String,
-    pub protocol: String,
-    pub pool_id: String,
-    pub path: String,
-    pub read_only: bool,
-    pub enabled: bool,
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Endpoint {
+    url: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct ProtocolView {
+    protocol: String,
+    enabled: bool,
+    scheme: String,
     #[serde(default)]
-    pub comment: Option<String>,
+    nfs_clients: Option<String>,
+    #[serde(default)]
+    pools: Vec<Endpoint>,
 }
 
 pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> {
     match command {
         SharesCommand::List => list(client),
-        SharesCommand::Create {
-            name,
+        SharesCommand::Enable {
             protocol,
-            pool,
-            path,
-            read_only,
-            comment,
             nfs_clients,
-        } => create(
-            client,
-            &name,
-            protocol,
-            &pool,
-            &path,
-            read_only,
-            comment.as_deref(),
-            nfs_clients.as_deref(),
-        ),
-        SharesCommand::Delete { id } => delete(client, &id),
+        } => {
+            let mut body = json!({ "enabled": true });
+            if let Some(clients) = nfs_clients {
+                body["nfs_clients"] = json!(clients);
+            }
+            update(client, protocol, body)
+        }
+        SharesCommand::Disable { protocol } => {
+            update(client, protocol, json!({ "enabled": false }))
+        }
     }
 }
 
 fn list(client: &mut Client) -> Result<(), CliError> {
     let value = client.get_value(&api_path("/shares"))?;
-    let shares: Vec<Share> = list_from_value("shares list", value, &["items", "shares"])?;
+    let items: Vec<ProtocolView> = list_from_value("shares list", value, &["items"])?;
     let printer = client.printer();
     if printer.is_json() {
-        return printer.emit(&shares);
+        return printer.emit(&items);
     }
-    if shares.is_empty() {
-        printer.line("还没有共享。");
+    if items.is_empty() {
+        printer.line("没有协议开关数据。");
         return Ok(());
     }
-    for share in shares {
-        let mode = if share.read_only { "ro" } else { "rw" };
-        let enabled = if share.enabled { "" } else { "（已停用）" };
-        printer.line(format!(
-            "{:<10} {:<6} {:<3} {}:{}{}",
-            share.name, share.protocol, mode, share.pool_id, share.path, enabled
-        ));
+    for item in items {
+        let state = if item.enabled { "启用" } else { "停用" };
+        let mut line = format!("{:<7} {:<4} {:<4}", item.protocol, state, item.scheme);
+        if let Some(clients) = &item.nfs_clients
+            && !clients.is_empty()
+        {
+            line.push_str(&format!(" clients={clients}"));
+        }
+        if !item.pools.is_empty() {
+            let urls: Vec<&str> = item.pools.iter().map(|pool| pool.url.as_str()).collect();
+            line.push_str(&format!(" {}", urls.join(" ")));
+        }
+        printer.line(line);
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn create(
+fn update(
     client: &mut Client,
-    name: &str,
     protocol: Protocol,
-    pool: &str,
-    path: &str,
-    read_only: bool,
-    comment: Option<&str>,
-    nfs_clients: Option<&str>,
+    body: serde_json::Value,
 ) -> Result<(), CliError> {
-    let nfs_clients = match protocol {
-        Protocol::Nfs => {
-            let value = nfs_clients.map(str::trim).unwrap_or_default();
-            if value.is_empty() || value == "*" {
-                return Err(CliError::Config(
-                    "NFS 共享必须通过 --nfs-clients 显式填写 IP/CIDR（禁止 *）".to_owned(),
-                ));
-            }
-            Some(value)
-        }
-        _ => None,
-    };
     client.ensure_csrf()?;
-    let response = client.post_value(
-        &api_path("/shares"),
-        &json!({
-            "name": name,
-            "protocol": protocol.as_str(),
-            "pool_id": pool,
-            "path": if matches!(protocol, Protocol::Nfs) { path } else { "" },
-            "read_only": read_only,
-            "comment": comment,
-            "nfs_clients": nfs_clients,
-        }),
-    )?;
-    let share: Share = serde_json::from_value(response)
-        .map_err(|error| CliError::Protocol(format!("共享创建响应不符合预期：{error}")))?;
+    client.patch_value(&api_path(&format!("/shares/{}", protocol.as_str())), &body)?;
+    let state = if body["enabled"].as_bool() == Some(true) {
+        "已启用"
+    } else {
+        "已停用"
+    };
     client
         .printer()
-        .line(format!("已创建共享 {}（{}）", share.name, share.protocol));
-    Ok(())
-}
-
-fn delete(client: &mut Client, id: &str) -> Result<(), CliError> {
-    client.ensure_csrf()?;
-    client.delete_value(&api_path(&format!("/shares/{id}")))?;
-    client.printer().line(format!("已删除共享 {id}"));
+        .line(format!("{} 协议{state}", protocol.as_str()));
     Ok(())
 }

@@ -26,7 +26,7 @@ ovocli storage forget <UUID> [--user NAME]
 ovocli storage wipe <STABLE_ID> [--level signatures|full-zero] [--confirm <STABLE_ID>] [--wait]
 ovocli files ls|mkdir|rm|download|upload <pool> <path> [-o FILE] [-f FILE]
 ovocli files purge <pool> <path> [--user NAME]
-ovocli shares list | shares create <name> --protocol <smb|webdav|ftp|nfs> --pool <UUID> [--nfs-clients CIDR]
+ovocli shares list | shares enable|disable <smb|webdav|ftp|nfs> [--nfs-clients CIDR]
 ovocli apps list | apps search <q> | apps install|remove|update <id>
 ovocli audit --limit N
 ovocli login --user <name> [--cookie-file PATH]
