@@ -105,8 +105,8 @@ mod tests {
 
     #[test]
     fn missing_fields_default() {
-        let service: Service = serde_json::from_str(r#"{"unit":"nfs-server"}"#).expect("service");
-        assert_eq!(service.name, "nfs-server");
+        let service: Service = serde_json::from_str(r#"{"unit":"smbd"}"#).expect("service");
+        assert_eq!(service.name, "smbd");
         assert!(!service.present);
         assert!(service.status.is_none());
     }
