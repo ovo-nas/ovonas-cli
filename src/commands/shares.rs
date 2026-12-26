@@ -48,8 +48,6 @@ pub enum SharesCommand {
         #[arg(long)]
         read_only: bool,
         #[arg(long)]
-        guest_ok: bool,
-        #[arg(long)]
         comment: Option<String>,
         /// NFS 客户端列表（仅 --protocol nfs 使用；必须显式填写 IP/CIDR）。
         #[arg(long)]
@@ -70,7 +68,6 @@ pub struct Share {
     pub pool_id: String,
     pub path: String,
     pub read_only: bool,
-    pub guest_ok: bool,
     pub enabled: bool,
     #[serde(default)]
     pub comment: Option<String>,
@@ -85,7 +82,6 @@ pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> 
             pool,
             path,
             read_only,
-            guest_ok,
             comment,
             nfs_clients,
         } => create(
@@ -95,7 +91,6 @@ pub fn run(client: &mut Client, command: SharesCommand) -> Result<(), CliError> 
             &pool,
             &path,
             read_only,
-            guest_ok,
             comment.as_deref(),
             nfs_clients.as_deref(),
         ),
@@ -133,7 +128,6 @@ fn create(
     pool: &str,
     path: &str,
     read_only: bool,
-    guest_ok: bool,
     comment: Option<&str>,
     nfs_clients: Option<&str>,
 ) -> Result<(), CliError> {
@@ -156,9 +150,8 @@ fn create(
             "name": name,
             "protocol": protocol.as_str(),
             "pool_id": pool,
-            "path": path,
+            "path": if matches!(protocol, Protocol::Nfs) { path } else { "" },
             "read_only": read_only,
-            "guest_ok": guest_ok,
             "comment": comment,
             "nfs_clients": nfs_clients,
         }),
